@@ -89,7 +89,7 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
       }).format(archiveExpiresAt);
       return { ok: true, message: `车辆已下架，将于 ${deadline} 起自动删除。` };
     }
-    return { ok: true, message: '车辆信息已保存。' };
+    return { ok: true, message: result.data.status === 'published' ? '车辆已保存并上架。' : '车辆信息已保存。' };
   }
 
   const carId = await withTransaction(async (client) => {

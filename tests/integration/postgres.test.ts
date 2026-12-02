@@ -108,6 +108,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL 16 集成', () => {
           id: carId, title: '测试车', brand: '宝马', model: '530Li', registration_year: '2022',
           registration_province: '浙江', registration_city: '杭州', mileage_km: '10000',
           cash_price_yuan: '300000', condition_description: '车况良好', status,
+          insurance_status: 'insured', insurance_expiry: '2027-01-01',
         };
         for (const [name, value] of Object.entries(fields)) form.set(name, value);
         expect(await saveCarAction({ ok: false, message: '' }, form)).toMatchObject({ ok: true });
@@ -127,7 +128,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL 16 集成', () => {
       };
 
       await save('published');
-      expect(await getPublicCar(carId)).toMatchObject({ id: carId });
+      expect(await getPublicCar(carId)).toMatchObject({ id: carId, insurance_expiry: '2027-01-01' });
       await save('archived');
       const firstArchive = await latestAudit();
       expect(Math.abs(firstArchive.deadline.getTime() - firstArchive.expected.getTime())).toBeLessThan(1000);
