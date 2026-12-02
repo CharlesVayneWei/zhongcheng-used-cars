@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { query, withTransaction } from '@/lib/db/pool';
 import { writeAudit } from '@/lib/data/audit';
 import { requireAdmin } from '@/lib/data/admin';
+import { getArchiveDeadline } from '@/lib/data/archived-cars';
 import { deleteVehicleImage, prepareVehicleImage, writeVehicleImage } from '@/lib/storage/local-images';
 import { flattenCarErrors, parseCarForm, validateVehicleImage } from '@/lib/validation/car';
 import { validUuid } from '@/lib/validation/id';
@@ -56,9 +57,9 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
   ];
 
   if (id) {
-    await withTransaction(async (client) => {
-      const previous = await client.query<{ published_at: Date | null }>(
-        'select published_at from cars where id = $1 for update', [id],
+    const archiveExpiresAt = await withTransaction(async (client) => {
+      const previous = await client.query<{ published_at: Date | null; status: string }>(
+        'select published_at, status from cars where id = $1 for update', [id],
       );
       const previousPublishedAt = previous.rows[0]?.published_at;
       const publishedAt = isPublic ? previousPublishedAt ?? new Date() : null;
@@ -71,12 +72,23 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
         [...values, publishedAt, admin.id, id],
       );
       if (!updated.rowCount) throw new Error('车辆不存在');
+      const deadline = result.data.status === 'archived'
+        ? await getArchiveDeadline(client, id, previous.rows[0].status === 'archived')
+        : undefined;
       await writeAudit(client, admin.id, 'car.update', 'car', id, {
         status: result.data.status,
         recordedPublishedAt: (previousPublishedAt ?? publishedAt)?.toISOString(),
+        archiveExpiresAt: deadline?.toISOString(),
       });
+      return deadline;
     });
     pathsForCar(id);
+    if (archiveExpiresAt) {
+      const deadline = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai', dateStyle: 'long', timeStyle: 'short',
+      }).format(archiveExpiresAt);
+      return { ok: true, message: `车辆已下架，将于 ${deadline} 起自动删除。` };
+    }
     return { ok: true, message: '车辆信息已保存。' };
   }
 
@@ -91,9 +103,13 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
       [...values, publishedAt, admin.id],
     );
     const createdId = inserted.rows[0].id;
+    const archiveExpiresAt = result.data.status === 'archived'
+      ? await getArchiveDeadline(client, createdId, false)
+      : undefined;
     await writeAudit(client, admin.id, 'car.create', 'car', createdId, {
       status: result.data.status,
       recordedPublishedAt: publishedAt?.toISOString(),
+      archiveExpiresAt: archiveExpiresAt?.toISOString(),
     });
     return createdId;
   });

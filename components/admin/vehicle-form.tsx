@@ -33,6 +33,14 @@ export function VehicleForm({ car }: { car?: Car | null }) {
       <label className="grid gap-2 text-sm font-bold">分期首付（元）<input type="number" name="down_payment_yuan" defaultValue={car?.down_payment_yuan ?? ''} min="0" className="h-12 rounded-xl border border-[#d8dedb] px-4"/><FieldError state={state} field="down_payment_yuan"/></label>
     </div></section>
     <section className="rounded-[24px] border border-[#d2d2d7] bg-white p-5 sm:p-7"><div className="mb-6"><p className="eyebrow">Condition</p><h2 className="mt-1 text-xl font-semibold">车身状况原文</h2><p className="mt-2 text-xs text-[#6e6e73]">前台将保持此处原文与换行，仅作为纯文本显示，不执行 HTML。</p></div><textarea name="condition_description" defaultValue={car?.condition_description ?? ''} maxLength={10000} rows={8} className="w-full rounded-xl border border-[#d2d2d7] p-4 leading-7"/><FieldError state={state} field="condition_description"/></section>
-    <div className="sticky bottom-4 z-20 flex flex-wrap gap-2 rounded-[24px] border border-[#d2d2d7] bg-white/92 p-3 shadow-[0_18px_60px_rgba(0,0,0,.12)] backdrop-blur"><button disabled={pending} name="status" value="draft" className="rounded-full border border-[#d2d2d7] px-5 py-3 text-sm font-semibold">保存草稿</button>{car && <><button disabled={pending} name="status" value="published" className="rounded-full bg-[#1d1d1f] px-5 py-3 text-sm font-semibold text-white">保存并上架</button><button disabled={pending} name="status" value="sold" className="rounded-full bg-[#c6322b] px-5 py-3 text-sm font-semibold text-white">标记已售</button><button disabled={pending} name="status" value="archived" className="rounded-full border border-[#d2d2d7] px-5 py-3 text-sm font-semibold">下架</button></>}</div>
+    <div className="sticky bottom-4 z-20 flex flex-wrap gap-2 rounded-[24px] border border-[#d2d2d7] bg-white/92 p-3 shadow-[0_18px_60px_rgba(0,0,0,.12)] backdrop-blur">
+      <button disabled={pending} name="status" value="draft" className="rounded-full border border-[#d2d2d7] px-5 py-3 text-sm font-semibold">保存草稿</button>
+      {car && <>
+        <button disabled={pending} name="status" value="published" className="rounded-full bg-[#1d1d1f] px-5 py-3 text-sm font-semibold text-white">保存并上架</button>
+        <button disabled={pending} name="status" value="sold" className="rounded-full bg-[#c6322b] px-5 py-3 text-sm font-semibold text-white">标记已售</button>
+        <button disabled={pending} name="status" value="archived" className="rounded-full border border-[#d2d2d7] px-5 py-3 text-sm font-semibold">下架</button>
+        <p className="basis-full px-2 text-xs text-[#6e6e73]">下架后立即从前台隐藏，后台保留三个月。到期自动删除，期间可重新上架。</p>
+      </>}
+    </div>
   </form>;
 }
