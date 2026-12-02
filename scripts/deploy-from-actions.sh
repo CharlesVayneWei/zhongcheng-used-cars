@@ -3,7 +3,6 @@ set -euo pipefail
 
 # Runs on a GitHub-hosted runner. The server never receives the SSH private key.
 archive="${1:?release archive is required}"
-test -f "$archive"
 
 : "${RELEASE_SHA:?}"
 : "${DEPLOY_HOST:?}"
@@ -36,10 +35,29 @@ ssh-keygen -F "$host_key_name" -f "$key_dir/known_hosts" >/dev/null || { echo 'P
 
 ssh_options=(-i "$key_dir/id_deploy" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key_dir/known_hosts" -o BatchMode=yes -o ConnectTimeout=10)
 remote="$DEPLOY_USER@$DEPLOY_HOST"
-remote_archive="zhongcheng-release-$RELEASE_SHA.tar.gz"
+
+if [[ "$archive" == --check ]]; then
+  ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" 'bash -s' <<'EOF'
+set -euo pipefail
+test "$(id -un)" = zhongcheng_deploy
+test -r /srv/zhongcheng-ci/.auto-deploy-enabled
+test -w /srv/zhongcheng-ci/site/incoming
+test ! -r /etc/zhongcheng-used-cars.env
+test ! -w /var/lib/zhongcheng/uploads
+sudo -n -l /usr/local/sbin/zhongcheng-restart >/dev/null
+systemctl is-active --quiet zhongcheng-used-cars
+echo 'Production SSH host key, access and deployment permissions verified'
+EOF
+  exit 0
+fi
+
+test -f "$archive"
+delivery="${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+[[ "$delivery" =~ ^[0-9]+-[0-9]+$ ]]
+remote_archive="zhongcheng-release-$RELEASE_SHA-$delivery.tar.gz"
 archive_digest="$(sha256sum "$archive" | cut -d ' ' -f 1)"
 
 scp -P "$DEPLOY_SSH_PORT" "${ssh_options[@]}" -- "$archive" "$remote:$DEPLOY_ROOT/incoming/$remote_archive"
 ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" \
-  "bash -s -- '$DEPLOY_ROOT' '$RELEASE_SHA' '$archive_digest' '$remote_archive' '$DEPLOY_LOCAL_PORT'" \
+  "bash -s -- '$DEPLOY_ROOT' '$RELEASE_SHA' '$archive_digest' '$remote_archive' '$DEPLOY_LOCAL_PORT' '$delivery'" \
   < scripts/deploy.sh

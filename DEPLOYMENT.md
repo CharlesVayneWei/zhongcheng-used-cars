@@ -4,39 +4,33 @@
 
 仓库使用 Next.js 16 standalone、Node.js 24、pnpm 11.25、PostgreSQL 16。阿里云服务器的 `zhongcheng-used-cars.service` 当前为 `active`，`User=zhongcheng`，`ExecStart=/usr/bin/node server.js`，`WorkingDirectory=/var/www/zhongcheng-used-cars/.next/standalone`，环境文件为 `/etc/zhongcheng-used-cars.env`，并设置了 `ProtectSystem=strict`。服务器已核实 `x86_64`、`/usr/bin/node v24.22.2`、`PORT=3000`、`UPLOAD_DIR=/var/lib/zhongcheng/uploads`；现有 `ReadWritePaths` 包括上传目录和整个旧应用目录。这与最初描述的 PM2 不一致；自动部署按实际运行的 systemd 服务设计，不安装或切换到 PM2。
 
-公开网站 `https://zhongchengcars.com` 已返回 HTTP 200；旧应用目录为 `zhongcheng:zhongcheng 755`，环境文件为 `root:zhongcheng 640`，上传目录为 `zhongcheng:zhongcheng 750`。用户确认 PostgreSQL 与图片备份已验证可恢复；服务器根分区有 29G 可用。服务器环境文件的 `NEXT_PUBLIC_SITE_URL` 当前为 `http://localhost:3000`，线上 `robots.txt`、sitemap 已确实输出这个错误地址。GitHub 仓库已设置并复核非敏感变量 `PRODUCTION_SITE_URL=https://zhongchengcars.com` 和 `DEPLOY_LOCAL_PORT=3000`；本地生产构建验证了即使运行时环境仍为 localhost，生成的 robots/sitemap 也使用构建时域名。环境文件可另行审核修正，不属于自动部署脚本的修改范围。仓库及服务器尚未完成首次部署授权。**本 PR 保持草稿；`PRODUCTION_DEPLOY_ENABLED` 仍未设置，在用户确认首次切换之前不得启用。**
+公开网站为 `https://zhongchengcars.com`。此前已核实旧应用目录为 `zhongcheng:zhongcheng 755`、环境文件为 `root:zhongcheng 640`、上传目录为 `zhongcheng:zhongcheng 750`。用户确认 PostgreSQL 与图片备份已验证可恢复，当时根分区有 29G 可用。构建使用真实域名生成 robots 和 sitemap。首次切换须经网站运营人确认。
 
 ## 发布流程
 
 1. PR 运行 `Validate self-hosted Next.js / test-and-build`：用临时 PostgreSQL 16 执行测试，再做 TypeScript 检查和 `pnpm build`。PR 作业没有生产 SSH 密钥。
 2. 合并到 `main` 后，同一工作流重新测试并打包 standalone 服务。只有 `PRODUCTION_DEPLOY_ENABLED=true`、生产网址已配置、且本次 push 未修改 `database/migrations/`，才调用生产部署作业。手动 `workflow_dispatch` 可在单独审核数据库迁移后发布。
 3. 部署作业从 GitHub `production` Environment 取得专用 SSH 私钥与固定的主机密钥，经 SSH 上传已测试产物到部署根目录的 `incoming/`。服务器核对 SHA-256、Node/CPU 架构、systemd 服务身份与路径、目录权限和受限重启命令。
-4. 新版本解压到 `releases/<提交 SHA>/`，写入版本标记，原子切换 `current` 软链接，然后用**根账号拥有的固定命令**重启该 systemd 服务。这个单进程重启可能带来短暂连接中断。
-5. 本机 `/api/health` 必须返回数据库连通且版本 SHA 正确。失败时脚本切回旧软链接并重启旧版，GitHub Actions 保持失败状态；旧版、新版和 systemd 日志都保留。
+4. 新版本解压到 `releases/<提交 SHA>-<运行 ID>-<尝试次数>/`，写入版本标记，再在服务器锁内原子切换 `current` 软链接。部署账号只能通过固定的 root 命令重启网站服务。单进程重启可能短暂中断请求。
+5. 本机 `/api/health` 必须返回数据库连通且版本 SHA 正确。失败时脚本切回旧软链接并重启旧版，GitHub Actions 保持失败状态。首次切换回滚到原始应用目录并撤销新加的 systemd drop-in。随后 Actions 从公网 HTTPS 检查应用报告的 SHA。公网检查失败会标记发布失败，由管理员根据日志区分入口故障和应用问题。
 
 整个自动发布过程**不执行 SQL 迁移**，不读取或改写 `/etc/zhongcheng-used-cars.env`，不触碰 PostgreSQL 数据文件、`/var/lib/zhongcheng/uploads`、Nginx、Cloudflare 或 HTTPS 配置。CI 构建包不包含 `.env`。
 
-## 首次接管：必须先核实再执行
+## 首次接管
 
-以下命令在**阿里云服务器 SSH 终端**执行，均为只读，不会影响正在运行的网站，也不会输出环境变量值。请只发送命令结果，不要发送环境文件正文、密码或私钥。
+在已有 root 权限的阿里云终端执行经提交和 SHA-256 校验的两个脚本。预期指纹取自受信任的 SSH 主机密钥记录，公钥取自专用部署密钥对。完整命令中的参数应使用此次授权中已核实的公钥、指纹和文件散列。
 
 ```bash
-stat -c '%U:%G %a %n' /var/www/zhongcheng-used-cars /var/www/zhongcheng-used-cars/.next/standalone /etc/zhongcheng-used-cars.env /var/lib/zhongcheng/uploads
-ss -ltnp | grep ':3000' || true
+sudo bash ./prepare-production.sh '<ssh-ed25519 公钥，去掉注释>' '<SHA256:主机指纹>'
 ```
 
-确认方式：应看到现有目录所有者及权限和本机 3000 端口监听。若没有监听结果，应由服务器管理员核对 Nginx 回源配置。还需从阿里云控制台核对剩余磁盘、SSH 地址及主机密钥指纹，并确认已有数据库和图片备份可恢复。
+脚本先查主机指纹、现有 unit、端口和权限，再创建 `zhongcheng_deploy` 用户、仅允许公钥认证的 SSH 授权、新版本目录和固定的 sudo 命令。新的 systemd 配置模板暂存在 `/srv/zhongcheng-ci/activation.conf`。输出 `PREPARED:` 表示准备完成，此时线上仍由原应用目录服务，请核对首页仍正常访问。重复执行前要检查前一轮是否创建过目录和账号。
 
-完成只读检查后，才能制定并由用户确认首次生产转接的**完整命令**：
-
-- 创建不具备 root 或数据库管理员权限的专用部署账号及 SSH 公钥，只允许其写新的版本根目录。版本目录设置为部署账号所有、`zhongcheng` 组和 setgid 权限，使运行账号可读取产物；只有每个版本的 `.next/cache` 允许该组写入。部署账号不需要读取生产环境文件。
-- 把现有稳定 standalone 产物备份到新根目录的 `releases/`，用 `current` 软链接指向它。根目录还需有 `incoming/`、部署锁文件位置，以及管理员最后创建的 `.auto-deploy-enabled` 标记。
-- 只调整当前 systemd 服务的 `WorkingDirectory` 为新 `current` 软链接，保留原 `User=zhongcheng`、`ExecStart=/usr/bin/node server.js`、`EnvironmentFile=/etc/zhongcheng-used-cars.env`。在 `ProtectSystem=strict` 下，`ReadWritePaths` 必须保留现有上传目录并改为允许新 `current/.next/cache` 写入。Nginx 回源端口不变。此步骤会重启网站，须先获得用户对具体命令和维护窗口的确认。
-- 将仓库的 `deploy/zhongcheng-restart.sh` 以 root 所有安装到 `/usr/local/sbin/zhongcheng-restart`，并通过 `visudo` 仅授权部署账号无密码运行**这个固定命令**。它只重启 `zhongcheng-used-cars.service`，不接受参数。先在测试实例验证账号、权限、软链接、重启和回滚，再在正式机启用。
+保留关闭的生产开关，先合并部署 PR。随后在 `main` 手动运行 `Validate self-hosted Next.js`，保持 `ssh_check_only=true`，验证实际 GitHub runner 的 SSH、固定指纹和账号权限。看到 `Production SSH host key, access and deployment permissions verified` 后，再经运营人确认启用生产发布并运行 `ssh_check_only=false`。不需要再登录服务器。第一次发布才会应用 systemd drop-in，使服务从 `current` 运行并允许其写发布目录下的缓存。原应用目录是首次回滚目标。
 
 ## GitHub 一次性设置
 
-仓库已经创建 `production` Environment，并限制为受保护分支；当前受保护分支为 `main`。`main` 已设置必须经 PR、GitHub Actions 的 `test-and-build` 检查通过且与最新 main 同步，管理员也须遵守，禁止强推和删除。仓库目前由一人维护，必需批准人数为 0；合并前仍须由你亲自审阅代码，尤其是 `.github/workflows/`、`scripts/deploy*` 的改动。若以后有第二位可信维护者，可调整为至少 1 次批准。PR 作业只具备只读权限，不获得生产 Secret。[GitHub 对环境密钥及可复用工作流的说明](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)要求在被调用的部署作业设置 `environment`，本仓库已这样配置。
+仓库已创建 `production` Environment，并只允许 `main` 分支。`main` 必须经 PR、GitHub Actions 的 `test-and-build` 检查通过且与最新 main 同步，规则覆盖管理员，禁止强推和删除。仓库目前由一人维护，必需批准人数为 0，合并前由维护者审阅代码。PR 作业只具备只读权限。生产 Secret 仅在调用 `production` Environment 的部署作业中使用。[GitHub 环境规则与密钥](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)。
 
 | 名称 | GitHub 位置 | 用途与安全获取方法 |
 | --- | --- | --- |
@@ -45,17 +39,17 @@ ss -ltnp | grep ':3000' || true
 | `DEPLOY_USER` | production Secret | 实际创建的专用部署账号名。 |
 | `DEPLOY_KNOWN_HOSTS` | production Secret | 与阿里云控制台或可信带外渠道核对指纹后的 OpenSSH `known_hosts` 完整行；不可只信任第一次 `ssh-keyscan` 输出。 |
 | `PRODUCTION_SITE_URL` | repository Variable，已设置 | 已核实的 `https://zhongchengcars.com`，没有结尾 `/`；构建时写入公开的 robots/sitemap。 |
-| `DEPLOY_ROOT` | repository Variable | 新建并验证的版本根目录绝对路径。 |
+| `DEPLOY_ROOT` | repository Variable | 固定版本根目录 `/srv/zhongcheng-ci/site`。 |
 | `DEPLOY_LOCAL_PORT` | repository Variable，已设置 | 已核实的本机 Node 端口 `3000`。 |
 | `DEPLOY_SSH_PORT` | repository Variable，可选 | 实际 SSH 端口，默认 22。 |
 | `PRODUCTION_DEPLOY_ENABLED` | repository Variable | 最后设为字符串 `true` 才开启生产发布；首次演练和确认前保持未设置。 |
 
-不要在 GitHub 设置 `DATABASE_URL`、生产 `.env`、管理员密码或图片密钥。本方案由现有 systemd `EnvironmentFile` 在服务器本地提供运行时配置；GitHub 只得到 SSH 部署账号权限。SSH 密钥尚未生成，四个 production Secret、`DEPLOY_ROOT` 和生产开关尚未设置。
+生产数据库、验证和存储的运行时配置来自服务器本地 systemd `EnvironmentFile`。部署账号以独立组运行，直接读取环境文件和写入上传目录会在准备及 SSH 预检中被明确检查。
 
 ## 首次验证与之后的回滚
 
-取得用户对具体首次切换的确认后，先验证 SSH 主机密钥与最小权限账号，再在测试实例执行部署和失败回滚演练，最后才启用正式服务器。首发应检查 GitHub Actions 显示 `Deployment healthy: <提交 SHA>`；服务器本机 `http://127.0.0.1:<实际端口>/api/health` 应返回 `ok: true` 和同一 SHA，再检查公开 HTTPS 页面及已有车辆图片。
+首发应检查 Actions 显示 `Deployment healthy: <提交 SHA>` 和 `Public HTTPS and PostgreSQL verified: <提交 SHA>`，随后打开首页、实际车辆详情及已有图片，使用正常账号验证后台管理页面。仅验证后台登录页或未登录跳转时，应在验收中单列。
 
-自动健康检查失败会恢复上一版本软链接并重启；作业仍显示失败以便排查。若回滚本身未能验证，应停止继续发布，在服务器检查 `current` 软链接和 `journalctl -u zhongcheng-used-cars`，根据保留的版本目录手动恢复。数据库迁移另行审核、备份和执行；代码回滚不等于数据库回滚。
+自动健康检查失败会恢复上一版本软链接并重启。诊断可查 Actions 日志及服务器 `journalctl -u zhongcheng-used-cars.service --since '15 minutes ago'`。若需要手工恢复，先关闭生产开关并等待活动的发布作业结束，再由管理员将 `/srv/zhongcheng-ci/site/current` 原子指向上次健康版本或原始目录，运行 `sudo /usr/local/sbin/zhongcheng-restart` 并核对网站。发布目录会保留供回滚，运营时应查看剩余空间并按需清理已确认不用的历史版本。数据库迁移另行审核、备份和执行。
 
 日后在 Codex 提出网站修改需求，完成检查后创建 PR。审核代码和 GitHub CI，再合并到 `main`；满足上述开关和安全条件的普通更新会自动发布。

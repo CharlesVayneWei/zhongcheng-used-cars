@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      ssh_check_only:
+        description: Verify production SSH and permissions without releasing
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -63,7 +68,9 @@ jobs:
 
       - name: Check deployment script and rollback behavior
         run: |
-          bash -n scripts/deploy.sh scripts/deploy-from-actions.sh
+          for script in scripts/deploy.sh scripts/deploy-from-actions.sh deploy/prepare-production.sh deploy/zhongcheng-restart.sh; do
+            bash -n "$script"
+          done
           bash tests/deploy-script-smoke.sh
 
       - name: Build standalone production server
@@ -75,7 +82,8 @@ jobs:
         env:
           BEFORE_SHA: ${{ github.event.before }}
         run: |
-          if git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- database/migrations | grep -q .; then
+          changed="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- database/migrations)"
+          if [[ -n "$changed" ]]; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
             echo 'Database migration changed: automatic deployment is paused for this push'
           else
@@ -83,17 +91,18 @@ jobs:
           fi
 
       - name: Package release
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name != 'workflow_dispatch' || !inputs.ssh_check_only
         run: |
           test -f .next/standalone/server.js
           tar -C .next/standalone -czf "$RUNNER_TEMP/zhongcheng-release.tar.gz" .
-          if tar -tzf "$RUNNER_TEMP/zhongcheng-release.tar.gz" | grep -Eq '(^|/)\.env($|\.)'; then
+          tar -tzf "$RUNNER_TEMP/zhongcheng-release.tar.gz" > "$RUNNER_TEMP/zhongcheng-release-files.txt"
+          if grep -Eq '(^|/)\.env($|\.)' "$RUNNER_TEMP/zhongcheng-release-files.txt"; then
             echo 'Release archive unexpectedly contains an environment file' >&2
             exit 1
           fi
 
       - name: Upload tested release
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.ssh_check_only)
         uses: actions/upload-artifact@v4
         with:
           name: zhongcheng-release
@@ -106,8 +115,11 @@ jobs:
     needs: verify
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
       vars.PRODUCTION_SITE_URL != '' &&
-      (github.event_name == 'workflow_dispatch' || needs.verify.outputs.schema_change == 'false')
+      ((github.event_name == 'workflow_dispatch' && inputs.ssh_check_only) ||
+       (vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'push' && needs.verify.outputs.schema_change == 'false'))))
     uses: ./.github/workflows/deploy.yml
+    with:
+      ssh_check_only: ${{ github.event_name == 'workflow_dispatch' && inputs.ssh_check_only }}

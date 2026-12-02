@@ -15,6 +15,7 @@ bad_sha=cccccccccccccccccccccccccccccccccccccccc
 mkdir -p "$root/incoming" "$root/releases/$old_sha" "$test_dir/uploads" "$test_dir/bin"
 chmod 2750 "$root/releases"
 printf 'old server\n' > "$root/releases/$old_sha/server.js"
+printf '%s\n' "$old_sha" > "$root/releases/$old_sha/.release-sha"
 printf 'keep image\n' > "$test_dir/uploads/image.webp"
 touch "$root/.auto-deploy-enabled"
 ln -s "$root/releases/$old_sha" "$root/current"
@@ -35,13 +36,9 @@ else
 fi
 EOF
 
-cat > "$test_dir/bin/id" <<'EOF'
+cat > "$test_dir/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
-if [[ "$1" == -gn && "$2" == zhongcheng ]]; then
-  stat -c %G "$TEST_DEPLOY_ROOT/releases"
-else
-  exit 1
-fi
+exit 0
 EOF
 
 cat > "$test_dir/bin/sudo" <<'EOF'
@@ -56,7 +53,7 @@ EOF
 
 cat > "$test_dir/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-release="$(basename "$(realpath -e "$TEST_DEPLOY_ROOT/current")")"
+release="$(cat "$TEST_DEPLOY_ROOT/current/.release-sha")"
 if [[ "$release" == "${TEST_FAIL_SHA:-none}" ]]; then
   printf '{"ok":false}\n'
 else
@@ -68,9 +65,11 @@ printf '#!/usr/bin/env sh\nexit 0\n' > "$test_dir/bin/restart"
 chmod +x "$test_dir/bin/"*
 export PATH="$test_dir/bin:$PATH" TEST_DEPLOY_ROOT="$root"
 export ZC_RESTART_HELPER="$test_dir/bin/restart" ZC_NODE_BINARY="$(command -v node)"
+export ZC_ENABLE_MARKER="$root/.auto-deploy-enabled"
+delivery=123-1
 
 make_release() {
-  local sha="$1" source_dir="$test_dir/source-$1" archive_name="zhongcheng-release-$1.tar.gz"
+  local sha="$1" source_dir="$test_dir/source-$1" archive_name="zhongcheng-release-$1-$delivery.tar.gz"
   mkdir -p "$source_dir/.next/static" "$source_dir/public"
   printf 'new server\n' > "$source_dir/server.js"
   tar -C "$source_dir" -czf "$root/incoming/$archive_name" .
@@ -78,16 +77,16 @@ make_release() {
 }
 
 first_digest="$(make_release "$first_sha")"
-bash scripts/deploy.sh "$root" "$first_sha" "$first_digest" "zhongcheng-release-$first_sha.tar.gz" 3000
-[[ "$(realpath -e "$root/current")" == "$root/releases/$first_sha" ]]
-[[ "$(cat "$root/releases/$first_sha/.release-sha")" == "$first_sha" ]]
+bash scripts/deploy.sh "$root" "$first_sha" "$first_digest" "zhongcheng-release-$first_sha-$delivery.tar.gz" 3000 "$delivery"
+[[ "$(realpath -e "$root/current")" == "$root/releases/$first_sha-$delivery" ]]
+[[ "$(cat "$root/releases/$first_sha-$delivery/.release-sha")" == "$first_sha" ]]
 
 bad_digest="$(make_release "$bad_sha")"
 export TEST_FAIL_SHA="$bad_sha"
-if bash scripts/deploy.sh "$root" "$bad_sha" "$bad_digest" "zhongcheng-release-$bad_sha.tar.gz" 3000; then
+if bash scripts/deploy.sh "$root" "$bad_sha" "$bad_digest" "zhongcheng-release-$bad_sha-$delivery.tar.gz" 3000 "$delivery"; then
   echo 'Unhealthy release unexpectedly succeeded' >&2
   exit 1
 fi
-[[ "$(realpath -e "$root/current")" == "$root/releases/$first_sha" ]]
-[[ -f "$test_dir/uploads/image.webp" && -f "$root/releases/$old_sha/server.js" && -f "$root/releases/$bad_sha/server.js" ]]
+[[ "$(realpath -e "$root/current")" == "$root/releases/$first_sha-$delivery" ]]
+[[ -f "$test_dir/uploads/image.webp" && -f "$root/releases/$old_sha/server.js" && -f "$root/releases/$bad_sha-$delivery/server.js" ]]
 echo 'Systemd deployment activation and automatic rollback smoke test passed'
