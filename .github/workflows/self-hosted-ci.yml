@@ -1,18 +1,25 @@
 name: Validate self-hosted Next.js
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      ssh_check_only:
+        description: Verify production SSH and permissions without releasing
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  verify:
+    name: test-and-build
     runs-on: ubuntu-latest
+    outputs:
+      schema_change: ${{ steps.schema.outputs.changed }}
     services:
       postgres:
         image: postgres:16
@@ -28,12 +35,14 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      TEST_DATABASE_URL: postgresql://zhongcheng_test:ci-only-password@127.0.0.1:5432/zhongcheng_test
-      NEXT_PUBLIC_DEMO_MODE: 'true'
-      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      NEXT_PUBLIC_DEMO_MODE: 'false'
+      NEXT_PUBLIC_SITE_URL: ${{ vars.PRODUCTION_SITE_URL || 'http://localhost:3000' }}
     steps:
-      - name: Check out repository
+      - name: Check out commit
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -50,10 +59,67 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run tests including PostgreSQL integration
+        env:
+          TEST_DATABASE_URL: postgresql://zhongcheng_test:ci-only-password@127.0.0.1:5432/zhongcheng_test
         run: pnpm test
 
-      - name: Type-check
+      - name: Typecheck
         run: pnpm typecheck
+
+      - name: Check deployment script and rollback behavior
+        run: |
+          for script in scripts/deploy.sh scripts/deploy-from-actions.sh deploy/prepare-production.sh deploy/zhongcheng-restart.sh; do
+            bash -n "$script"
+          done
+          bash tests/deploy-script-smoke.sh
 
       - name: Build standalone production server
         run: pnpm build
+
+      - name: Detect database migrations in this push
+        id: schema
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          changed="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" -- database/migrations)"
+          if [[ -n "$changed" ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+            echo 'Database migration changed: automatic deployment is paused for this push'
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Package release
+        if: github.event_name != 'workflow_dispatch' || !inputs.ssh_check_only
+        run: |
+          test -f .next/standalone/server.js
+          tar -C .next/standalone -czf "$RUNNER_TEMP/zhongcheng-release.tar.gz" .
+          tar -tzf "$RUNNER_TEMP/zhongcheng-release.tar.gz" > "$RUNNER_TEMP/zhongcheng-release-files.txt"
+          if grep -Eq '(^|/)\.env($|\.)' "$RUNNER_TEMP/zhongcheng-release-files.txt"; then
+            echo 'Release archive unexpectedly contains an environment file' >&2
+            exit 1
+          fi
+
+      - name: Upload tested release
+        if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.ssh_check_only)
+        uses: actions/upload-artifact@v4
+        with:
+          name: zhongcheng-release
+          path: ${{ runner.temp }}/zhongcheng-release.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy after verification
+    needs: verify
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.PRODUCTION_SITE_URL != '' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.ssh_check_only) ||
+       (vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
+        (github.event_name == 'workflow_dispatch' ||
+         (github.event_name == 'push' && needs.verify.outputs.schema_change == 'false'))))
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ssh_check_only: ${{ github.event_name == 'workflow_dispatch' && inputs.ssh_check_only }}
