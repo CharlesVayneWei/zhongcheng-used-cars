@@ -94,6 +94,45 @@ export async function getLatestCars(limit = 6) {
   return result.cars.filter((car) => car.status === 'published').slice(0, limit);
 }
 
+export async function getLatestArrivals(limit = 3, now = new Date()): Promise<Array<{
+  car: Car;
+  firstPublishedAt: string;
+}>> {
+  if (isDemoMode) {
+    return demoCars.flatMap((car) => {
+      if (car.status !== 'published' || !car.published_at || new Date(car.published_at) > now) return [];
+      return [{ car, firstPublishedAt: car.published_at }];
+    }).sort((a, b) => b.firstPublishedAt.localeCompare(a.firstPublishedAt)).slice(0, limit);
+  }
+  if (!hasDatabaseConfig()) return [];
+
+  // Older edits could clear published_at, so retain the earliest public event from the audit history.
+  const result = await query<Record<string, unknown> & { first_published_at: Date }>(
+    `with publication_history as (
+       select entity_id, min(coalesce(
+         (details->>'recordedPublishedAt')::timestamptz,
+         case when details->>'status' in ('published', 'sold') then created_at end
+       )) as published_at
+       from admin_audit_logs
+       where entity_type = 'car' and action in ('car.create', 'car.update')
+       group by entity_id
+     ), arrivals as (
+       select c.*, least(c.published_at, history.published_at) as first_published_at
+       from cars c left join publication_history history on history.entity_id = c.id
+       where c.status = 'published'
+     )
+     select c.*,
+       coalesce((select jsonb_agg(to_jsonb(i) order by i.sort_order) from car_images i where i.car_id = c.id), '[]'::jsonb) as car_images
+       from arrivals c where c.first_published_at <= $1
+       order by c.first_published_at desc, c.id limit $2`,
+    [now, limit],
+  );
+  return result.rows.map(({ first_published_at, ...row }) => ({
+    car: normalizeCarRow(row),
+    firstPublishedAt: first_published_at.toISOString(),
+  }));
+}
+
 export async function getPublicBrands() {
   if (isDemoMode) return [...new Set(demoCars.map((car) => car.brand).filter(Boolean))] as string[];
   if (!hasDatabaseConfig()) return [];
