@@ -37,17 +37,62 @@ ssh_options=(-i "$key_dir/id_deploy" -o IdentitiesOnly=yes -o StrictHostKeyCheck
 remote="$DEPLOY_USER@$DEPLOY_HOST"
 
 if [[ "$archive" == --check ]]; then
-  ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" 'bash -s' <<'EOF'
+  ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" \
+    "bash -s -- '$DEPLOY_ROOT' '$DEPLOY_USER' '$DEPLOY_LOCAL_PORT'" <<'EOF'
 set -euo pipefail
-test "$(id -un)" = zhongcheng_deploy
-test -r /srv/zhongcheng-ci/.auto-deploy-enabled
-test -w /srv/zhongcheng-ci/site/incoming
+root="$1"
+account="$2"
+port="$3"
+helper=/usr/local/sbin/zhongcheng-restart
+marker="$(dirname -- "$root")/.auto-deploy-enabled"
+legacy=/var/www/zhongcheng-used-cars/.next/standalone
+
+test "$(id -un)" = "$account"
+test "$(realpath -e "$root")" = "$root"
+test -r "$marker"
+test ! -w "$marker"
+test -w "$root/incoming"
+test -w "$root/releases"
+test -L "$root/current"
+test -f "$root/current/server.js"
 test ! -r /etc/zhongcheng-used-cars.env
 test ! -w /var/lib/zhongcheng/uploads
-sudo -n -l /usr/local/sbin/zhongcheng-restart >/dev/null
-systemctl is-active --quiet zhongcheng-used-cars
-echo 'Production SSH host key, access and deployment permissions verified'
+test ! -w "$legacy"
+test "$(stat -c '%U:%G:%a' "$helper")" = root:root:755
+sudo -n -l "$helper" >/dev/null
+if sudo -n -l "$helper" extra >/dev/null 2>&1 ||
+   sudo -n -l /usr/bin/systemctl restart zhongcheng-used-cars.service >/dev/null 2>&1 ||
+   sudo -n -l /bin/bash >/dev/null 2>&1; then
+  echo 'Unexpected sudo authorization' >&2
+  exit 1
+fi
+systemctl is-active --quiet zhongcheng-used-cars.service
+curl -fsS --max-time 10 -o /dev/null -w 'Origin HTTP %{http_code}\n' "http://127.0.0.1:$port/"
+echo 'Verified pinned SSH host key, deployment directory access and restricted restart authorization'
 EOF
+
+  probe="$(mktemp "$key_dir/ssh-check.XXXXXXXXXX")"
+  printf 'GitHub Actions SSH preflight\n' > "$probe"
+  probe_digest="$(sha256sum "$probe" | cut -d ' ' -f 1)"
+  probe_path="$DEPLOY_ROOT/incoming/.${probe##*/}"
+  cleanup_probe() {
+    if [[ -n "$probe_path" ]]; then
+      ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" \
+        "rm -f -- '$probe_path'" || true
+    fi
+    rm -rf -- "$key_dir"
+  }
+  trap cleanup_probe EXIT
+  scp -P "$DEPLOY_SSH_PORT" "${ssh_options[@]}" -- "$probe" "$remote:$probe_path"
+  ssh -p "$DEPLOY_SSH_PORT" "${ssh_options[@]}" "$remote" \
+    "bash -s -- '$probe_path' '$probe_digest'" <<'EOF'
+set -euo pipefail
+printf '%s  %s\n' "$2" "$1" | sha256sum -c - >/dev/null
+rm -- "$1"
+test ! -e "$1"
+echo 'SFTP upload and remote SHA-256 verified; probe file removed'
+EOF
+  probe_path=
   exit 0
 fi
 

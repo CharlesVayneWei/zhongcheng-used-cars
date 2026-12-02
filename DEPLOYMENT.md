@@ -26,7 +26,7 @@ sudo bash ./prepare-production.sh '<ssh-ed25519 公钥，去掉注释>' '<SHA256
 
 脚本先查主机指纹、现有 unit、端口和权限，再创建 `zhongcheng_deploy` 用户、仅允许公钥认证的 SSH 授权、新版本目录和固定的 sudo 命令。新的 systemd 配置模板暂存在 `/srv/zhongcheng-ci/activation.conf`。输出 `PREPARED:` 表示准备完成，此时线上仍由原应用目录服务，请核对首页仍正常访问。重复执行前要检查前一轮是否创建过目录和账号。
 
-保留关闭的生产开关，先合并部署 PR。随后在 `main` 手动运行 `Validate self-hosted Next.js`，保持 `ssh_check_only=true`，验证实际 GitHub runner 的 SSH、固定指纹和账号权限。看到 `Production SSH host key, access and deployment permissions verified` 后，再经运营人确认启用生产发布并运行 `ssh_check_only=false`。不需要再登录服务器。第一次发布才会应用 systemd drop-in，使服务从 `current` 运行并允许其写发布目录下的缓存。原应用目录是首次回滚目标。
+保留关闭的生产开关，先合并部署 PR。随后在 `main` 运行 `Validate self-hosted Next.js`，设置 `ssh_check_only=true`。GitHub runner 会核对 SSH 指纹、目录、账号权限和本机源站，再通过 SFTP 上传临时文件，比对 SHA-256 并删除测试文件。看到 `SFTP upload and remote SHA-256 verified` 后，再经运营人确认启用生产发布并运行 `ssh_check_only=false`。第一次发布才会应用 systemd drop-in，使服务从 `current` 运行并允许其写发布目录下的缓存。原应用目录是首次回滚目标。
 
 ## GitHub 一次性设置
 
