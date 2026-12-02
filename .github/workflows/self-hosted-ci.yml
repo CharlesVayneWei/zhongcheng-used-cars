@@ -120,6 +120,76 @@ jobs:
        (vars.PRODUCTION_DEPLOY_ENABLED == 'true' &&
         (github.event_name == 'workflow_dispatch' ||
          (github.event_name == 'push' && needs.verify.outputs.schema_change == 'false'))))
-    uses: ./.github/workflows/deploy.yml
-    with:
-      ssh_check_only: ${{ github.event_name == 'workflow_dispatch' && inputs.ssh_check_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    concurrency:
+      group: zhongcheng-production
+      cancel-in-progress: false
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Skip superseded release
+        id: latest
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(curl -fsS --retry 3 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/git/ref/heads/main" \
+            | node -e 'let body=""; process.stdin.on("data", c => body+=c); process.stdin.on("end", () => process.stdout.write(JSON.parse(body).object.sha))')"
+          test -n "$latest"
+          if [ "$latest" = "$RELEASE_SHA" ]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "Commit was superseded by $latest; skipping deployment"
+            echo 'current=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download tested release
+        if: steps.latest.outputs.current == 'true' && !inputs.ssh_check_only
+        uses: actions/download-artifact@v4
+        with:
+          name: zhongcheng-release
+          path: ${{ runner.temp }}/zhongcheng-release
+
+      - name: Verify SSH or upload and activate release
+        if: steps.latest.outputs.current == 'true'
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT || '22' }}
+          DEPLOY_ROOT: ${{ vars.DEPLOY_ROOT }}
+          DEPLOY_LOCAL_PORT: ${{ vars.DEPLOY_LOCAL_PORT }}
+          SSH_CHECK_ONLY: ${{ inputs.ssh_check_only }}
+        run: |
+          if [[ "$SSH_CHECK_ONLY" == true ]]; then
+            bash scripts/deploy-from-actions.sh --check
+          else
+            bash scripts/deploy-from-actions.sh "$RUNNER_TEMP/zhongcheng-release/zhongcheng-release.tar.gz"
+          fi
+
+      - name: Check the public HTTPS release
+        if: steps.latest.outputs.current == 'true' && !inputs.ssh_check_only
+        env:
+          SITE_URL: ${{ vars.PRODUCTION_SITE_URL }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          curl --silent --show-error --fail --retry 4 --retry-all-errors --max-time 10 \
+            "${SITE_URL%/}/api/health?release=$RELEASE_SHA" |
+            node -e '
+              const result = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              if (result.ok !== true || result.release !== process.env.RELEASE_SHA) {
+                throw new Error("Public HTTPS did not report the deployed version. Check ingress and server logs.");
+              }
+              console.log("Public HTTPS and PostgreSQL verified:", result.release);
+            '
