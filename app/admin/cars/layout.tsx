@@ -3,5 +3,5 @@ import { requireAdmin } from '@/lib/data/admin';
 
 export default async function AdminCarsLayout({ children }: { children: React.ReactNode }) {
   const { admin } = await requireAdmin();
-  return <AdminShell displayName={admin.display_name || admin.login_name}>{children}</AdminShell>;
+  return <AdminShell displayName={admin.display_name || admin.login_name} sessionId={admin.session_id}>{children}</AdminShell>;
 }
