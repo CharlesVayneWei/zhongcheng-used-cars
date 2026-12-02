@@ -5,6 +5,15 @@ function iso(value: unknown) {
   return value == null ? null : String(value);
 }
 
+function calendarDate(value: unknown) {
+  if (!(value instanceof Date)) return iso(value);
+  // node-postgres parses DATE in the server's local time zone.
+  const year = String(value.getFullYear()).padStart(4, '0');
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export function normalizeCarRow(row: Record<string, unknown>): Car {
   const images = ((row.car_images as Array<Record<string, unknown>> | null) ?? []).map((image) => ({
     ...image,
@@ -21,7 +30,7 @@ export function normalizeCarRow(row: Record<string, unknown>): Car {
     created_at: iso(row.created_at) ?? '',
     updated_at: iso(row.updated_at) ?? '',
     published_at: iso(row.published_at),
-    insurance_expiry: iso(row.insurance_expiry),
+    insurance_expiry: calendarDate(row.insurance_expiry),
     car_images: images.sort((a, b) => a.sort_order - b.sort_order),
   } as unknown as Car;
 }

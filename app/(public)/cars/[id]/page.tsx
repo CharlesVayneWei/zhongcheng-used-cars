@@ -31,7 +31,7 @@ export default async function CarDetailPage({ params }: { params: Promise<{ id: 
             ['上牌年份', car.registration_year ? `${car.registration_year}年` : '—'],
             ['上牌地点', formatLocation(car.registration_province, car.registration_city)],
             ['实际里程', formatMileage(car.mileage_km)],
-            ['保险状态', car.insurance_status === 'insured' ? `有保险 · ${formatDate(car.insurance_expiry)}` : car.insurance_status === 'uninsured' ? '无保险' : '未知'],
+            ['保险状态', car.insurance_status === 'insured' ? `有保险 · ${formatDate(car.insurance_expiry, 'UTC')}` : car.insurance_status === 'uninsured' ? '无保险' : '未知'],
           ].map(([label, value]) => <div key={label} className="bg-white p-4"><dt className="text-[10px] text-[#86868b]">{label}</dt><dd className="mt-1 text-sm font-semibold">{value}</dd></div>)}
         </dl>
         {!sold && <ContactDialogTrigger className="primary-button mt-6 w-full" />}
