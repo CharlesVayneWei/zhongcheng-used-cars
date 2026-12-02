@@ -20,7 +20,7 @@ export function formatLocation(province: string | null, city: string | null) {
   return [province, city].filter(Boolean).join(' · ') || '—';
 }
 
-export function formatDate(value: string | null | undefined) {
+export function formatDate(value: string | null | undefined, timeZone?: string) {
   if (!value) return '—';
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(new Date(value));
+  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone }).format(new Date(value));
 }

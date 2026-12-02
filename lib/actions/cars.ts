@@ -36,8 +36,8 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
   if (id && !validUuid(id)) return { ok: false, message: '车辆 ID 无效。' };
 
   const existing = id
-    ? await query<{ image_count: number; published_at: Date | null }>(
-      `select count(i.id)::integer as image_count, max(c.published_at) as published_at
+    ? await query<{ image_count: number }>(
+      `select count(i.id)::integer as image_count
          from cars c left join car_images i on i.car_id = c.id where c.id = $1 group by c.id`,
       [id],
     )
@@ -46,45 +46,55 @@ export async function saveCarAction(_previous: ActionState, formData: FormData):
   const result = parseCarForm(formData, existing?.rows[0]?.image_count ?? 0);
   if (!result.success) return { ok: false, message: '请检查表单中的问题。', fieldErrors: flattenCarErrors(result.error) };
 
-  const publishedAt = ['published', 'sold'].includes(result.data.status)
-    ? existing?.rows[0]?.published_at ?? new Date()
-    : null;
+  const isPublic = ['published', 'sold'].includes(result.data.status);
   const values = [
     result.data.title, result.data.brand, result.data.model, result.data.registration_year,
     result.data.registration_province, result.data.registration_city, result.data.insurance_status,
     result.data.insurance_expiry, result.data.mileage_km, result.data.cash_price_yuan,
     result.data.installment_price_yuan, result.data.down_payment_yuan, result.data.condition_description,
-    result.data.status, publishedAt,
+    result.data.status,
   ];
 
   if (id) {
     await withTransaction(async (client) => {
+      const previous = await client.query<{ published_at: Date | null }>(
+        'select published_at from cars where id = $1 for update', [id],
+      );
+      const previousPublishedAt = previous.rows[0]?.published_at;
+      const publishedAt = isPublic ? previousPublishedAt ?? new Date() : null;
       const updated = await client.query(
         `update cars set title=$1, brand=$2, model=$3, registration_year=$4,
            registration_province=$5, registration_city=$6, insurance_status=$7::insurance_status,
            insurance_expiry=$8, mileage_km=$9, cash_price_yuan=$10, installment_price_yuan=$11,
            down_payment_yuan=$12, condition_description=$13, status=$14::car_status,
            published_at=$15, updated_by=$16 where id=$17`,
-        [...values, admin.id, id],
+        [...values, publishedAt, admin.id, id],
       );
       if (!updated.rowCount) throw new Error('车辆不存在');
-      await writeAudit(client, admin.id, 'car.update', 'car', id, { status: result.data.status });
+      await writeAudit(client, admin.id, 'car.update', 'car', id, {
+        status: result.data.status,
+        recordedPublishedAt: (previousPublishedAt ?? publishedAt)?.toISOString(),
+      });
     });
     pathsForCar(id);
     return { ok: true, message: '车辆信息已保存。' };
   }
 
   const carId = await withTransaction(async (client) => {
+    const publishedAt = isPublic ? new Date() : null;
     const inserted = await client.query<{ id: string }>(
       `insert into cars(title, brand, model, registration_year, registration_province, registration_city,
          insurance_status, insurance_expiry, mileage_km, cash_price_yuan, installment_price_yuan,
          down_payment_yuan, condition_description, status, published_at, created_by, updated_by)
        values ($1,$2,$3,$4,$5,$6,$7::insurance_status,$8,$9,$10,$11,$12,$13,$14::car_status,$15,$16,$16)
        returning id`,
-      [...values, admin.id],
+      [...values, publishedAt, admin.id],
     );
     const createdId = inserted.rows[0].id;
-    await writeAudit(client, admin.id, 'car.create', 'car', createdId, { status: result.data.status });
+    await writeAudit(client, admin.id, 'car.create', 'car', createdId, {
+      status: result.data.status,
+      recordedPublishedAt: publishedAt?.toISOString(),
+    });
     return createdId;
   });
   pathsForCar(carId);

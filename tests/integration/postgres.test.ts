@@ -2,7 +2,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import pg from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { saveCarAction } from '@/lib/actions/cars';
+import { requireAdmin } from '@/lib/data/admin';
+import { getLatestArrivals } from '@/lib/data/cars';
+import { query, withTransaction } from '@/lib/db/pool';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('@/lib/config', () => ({ hasDatabaseConfig: () => true, isDemoMode: false }));
+vi.mock('@/lib/data/admin', () => ({ requireAdmin: vi.fn() }));
+vi.mock('@/lib/db/pool', () => ({ query: vi.fn(), withTransaction: vi.fn() }));
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -114,6 +123,103 @@ describe.skipIf(!databaseUrl)('PostgreSQL 16 集成', () => {
       await client.query('delete from cars where id=$1', [carId]);
       expect((await client.query('select count(*)::integer as value from car_images where car_id=$1', [carId])).rows[0].value).toBe(0);
     } finally {
+      await client.query(`drop schema if exists "${schema}" cascade`);
+      client.release();
+      await pool.end();
+    }
+  }, 30_000);
+
+  it('首页按首次发布时间保留三辆在售车，跨周沿用并随发布和状态更新', async () => {
+    const safetyError = testDatabaseSafetyError(databaseUrl);
+    if (safetyError) throw new Error(`拒绝连接不安全的测试数据库：${safetyError}`);
+    const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+    const client = await pool.connect();
+    const schema = `zc_test_${randomUUID().replaceAll('-', '')}`;
+    try {
+      await client.query(`create schema "${schema}"`);
+      await client.query(`set search_path to "${schema}", public`);
+      await client.query(await fs.readFile('database/migrations/001_initial.sql', 'utf8'));
+      const adminId = (await client.query<{ id: string }>(
+        `insert into admins(login_name,display_name,password_hash) values ('tester','测试管理员',$1) returning id`,
+        ['$2b$12$1VZr0gGsKbXw3dFqM8xCBew7IOAFy2MOzRkB1wiCOi3I6G9s8oT1q'],
+      )).rows[0].id;
+      vi.mocked(requireAdmin).mockResolvedValue({
+        admin: { id: adminId, login_name: 'tester', display_name: '测试管理员', session_id: randomUUID() },
+      });
+      vi.mocked(query).mockImplementation((sql, values) => client.query(sql, values));
+      vi.mocked(withTransaction).mockImplementation(async (work) => {
+        await client.query('begin');
+        try {
+          const result = await work(client);
+          await client.query('commit');
+          return result;
+        } catch (error) {
+          await client.query('rollback');
+          throw error;
+        }
+      });
+
+      const fields = {
+        brand: '宝马', model: '530Li', registration_year: '2022', registration_province: '浙江',
+        registration_city: '杭州', mileage_km: '10000', cash_price_yuan: '300000', condition_description: '车况良好',
+      };
+      const seed = async (title: string, publishedAt: string | null) => {
+        const carId = (await client.query<{ id: string }>('insert into cars(title) values ($1) returning id', [title])).rows[0].id;
+        await client.query(
+          `insert into car_images(car_id,storage_path,sort_order,mime_type,size_bytes) values ($1,$2,0,'image/webp',100)`,
+          [carId, `${carId}/${randomUUID()}.webp`],
+        );
+        await client.query(
+          `update cars set brand=$2,model=$3,registration_year=$4,registration_province=$5,registration_city=$6,
+           mileage_km=$7,cash_price_yuan=$8,condition_description=$9,
+           published_at=$10,status=case when $10::timestamptz is null then 'draft'::car_status else 'published'::car_status end
+           where id=$1`,
+          [carId, ...Object.values(fields), publishedAt],
+        );
+        return carId;
+      };
+      const save = async (id: string, title: string, status: string) => {
+        const form = new FormData();
+        for (const [name, value] of Object.entries({ ...fields, id, title, status })) form.set(name, value);
+        expect(await saveCarAction({ ok: false, message: '' }, form)).toMatchObject({ ok: true });
+      };
+      const titles = async (time: string) => (await getLatestArrivals(3, new Date(time)))
+        .map(({ car }) => car.title);
+
+      const sunday = await seed('周日发布', '2026-11-29T15:59:59Z');
+      const legacy = await seed('历史重新上架', '2026-11-29T15:59:58Z');
+      await client.query(
+        `insert into admin_audit_logs(user_id,action,entity_type,entity_id,details,created_at)
+         values ($1,'car.update','car',$2,'{"status":"published"}','2026-11-26T10:00:00Z')`,
+        [adminId, legacy],
+      );
+      const imported = await seed('历史导入', '2026-11-28T10:00:00Z');
+      await seed('更早发布', '2026-11-25T10:00:00Z');
+      const monday = await seed('周一发布', '2026-11-30T05:00:00Z');
+      const draft = await seed('未发布草稿', null);
+
+      const beforeMonday = ['周日发布', '历史导入', '历史重新上架'];
+      expect(await titles('2026-11-29T15:59:59Z')).toEqual(beforeMonday);
+      expect(await titles('2026-11-29T16:00:00Z')).toEqual(beforeMonday);
+      expect(await titles('2026-11-30T05:00:00Z')).toEqual(['周一发布', '周日发布', '历史导入']);
+
+      vi.setSystemTime(new Date('2026-12-02T10:00:00Z'));
+      await save(monday, '周一发布', 'sold');
+      await save(sunday, '周日发布', 'archived');
+      await save(imported, '历史导入', 'archived');
+      expect(await titles('2026-12-08T00:00:00Z')).toEqual(['历史重新上架', '更早发布']);
+      await save(imported, '历史导入', 'published');
+      const arrivals = await getLatestArrivals(3, new Date('2026-12-08T00:00:00Z'));
+      expect(arrivals.map(({ car, firstPublishedAt }) => [car.title, firstPublishedAt])).toEqual([
+        ['历史导入', '2026-11-28T10:00:00.000Z'],
+        ['历史重新上架', '2026-11-26T10:00:00.000Z'],
+        ['更早发布', '2026-11-25T10:00:00.000Z'],
+      ]);
+      await save(draft, '草稿首次发布', 'published');
+      expect(await titles('2026-12-08T00:00:00Z')).toEqual(['草稿首次发布', '历史导入', '历史重新上架']);
+    } finally {
+      vi.useRealTimers();
+      vi.resetAllMocks();
       await client.query(`drop schema if exists "${schema}" cascade`);
       client.release();
       await pool.end();

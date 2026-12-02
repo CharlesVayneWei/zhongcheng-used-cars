@@ -1,14 +1,13 @@
 import Link from 'next/link';
 import { CarVisual } from '@/components/cars/car-visual';
 import { ContactDialogTrigger } from '@/components/contact/contact-dialog';
-import { dataSourceState, getLatestCars } from '@/lib/data/cars';
-import { formatMileage, formatWan } from '@/lib/utils/format';
+import { dataSourceState, getLatestArrivals, getLatestCars } from '@/lib/data/cars';
+import { formatDate, formatMileage, formatWan } from '@/lib/utils/format';
 
 export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
-  const cars = await getLatestCars(6);
-  const featured = cars[0];
+  const [[featured], arrivals] = await Promise.all([getLatestCars(1), getLatestArrivals()]);
   const source = dataSourceState();
 
   return (
@@ -66,17 +65,17 @@ export default async function HomePage() {
         <div className="home-panel__shade home-panel__shade--latest" aria-hidden="true" />
         <div className="page-width home-panel__content home-panel__content--latest">
           <div className="home-copy">
-            <p className="home-kicker">JUST ARRIVED / 最新到店</p>
-            <h2 id="latest-title" className="home-heading">下一辆心动，<br />已经在路上。</h2>
+            <p className="home-kicker">LATEST ARRIVALS / 最新发布</p>
+            <h2 id="latest-title" className="home-heading">最新发布的<br />在售车源</h2>
             <p className="home-description">看见实车，了解真实信息。每辆车的年份、里程与价格，都清楚呈现。</p>
           </div>
           <div className="home-arrivals">
             {!source.configured && !source.demo && <p className="home-arrivals__notice">数据库尚未配置，请设置服务端 DATABASE_URL。</p>}
-            {cars.length ? cars.slice(0, 3).map((car) => (
+            {arrivals.length ? arrivals.map(({ car, firstPublishedAt }) => (
               <Link key={car.id} href={`/cars/${car.id}`} className="home-arrival group">
                 <div className="home-arrival__image"><CarVisual car={car} className="transition duration-500 group-hover:scale-105" /></div>
                 <div className="home-arrival__details">
-                  <span>{car.brand || '精选车源'} · {car.registration_year || '年份待补'}</span>
+                  <span>{car.brand || '精选车源'} · {car.registration_year || '年份待补'} · <time dateTime={firstPublishedAt}>{formatDate(firstPublishedAt, 'Asia/Shanghai')}</time> 发布</span>
                   <strong>{car.title}</strong>
                   <small>{car.registration_city || '上牌地待补'} · {formatMileage(car.mileage_km)}</small>
                 </div>
