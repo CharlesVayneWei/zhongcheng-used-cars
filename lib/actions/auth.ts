@@ -1,15 +1,14 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { cookies } from 'next/headers';
 import type { QueryResultRow } from 'pg';
 import { requestMetadata } from '@/lib/auth/request';
 import {
-  ADMIN_SESSION_COOKIE,
+  clearAdminSessionCookies,
   createAdminSessionRecord,
   revokeAllAdminSessions,
   revokeCurrentSession,
-  setAdminSessionCookie,
+  setAdminSessionCookies,
 } from '@/lib/auth/session';
 import { query, withTransaction } from '@/lib/db/pool';
 import { requireAdmin } from '@/lib/data/admin';
@@ -23,6 +22,7 @@ import {
   verifyAdminPassword,
 } from '@/lib/security/admin-credentials';
 import { hashToken } from '@/lib/security/tokens';
+import { validUuid } from '@/lib/validation/id';
 import type { ActionState } from '@/lib/types';
 
 interface AdminAuthRow extends QueryResultRow {
@@ -76,7 +76,7 @@ export async function loginAction(_previous: ActionState, formData: FormData): P
     );
     return created;
   });
-  await setAdminSessionCookie(session);
+  await setAdminSessionCookies(session);
   redirect('/admin/cars');
 }
 
@@ -128,8 +128,7 @@ export async function updateAdminCredentialsAction(_previous: ActionState, formD
     throw error;
   }
 
-  const store = await cookies();
-  store.set(ADMIN_SESSION_COOKIE, '', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', maxAge: 0 });
+  await clearAdminSessionCookies();
   redirect('/admin/login?changed=1');
 }
 
@@ -180,7 +179,10 @@ export async function resetAdminPasswordAction(_previous: ActionState, formData:
   redirect('/admin/login?reset=1');
 }
 
-export async function logoutAction() {
+export async function logoutAction(formData: FormData) {
+  const previewCar = formData.get('preview_car');
   await revokeCurrentSession();
+  if (typeof previewCar === 'string' && validUuid(previewCar)) redirect(`/cars/${previewCar}`);
+  if (formData.get('destination') === 'home') redirect('/');
   redirect('/admin/login');
 }

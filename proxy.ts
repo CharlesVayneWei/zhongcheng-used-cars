@@ -1,11 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { ADMIN_SESSION_COOKIE } from '@/lib/auth/constants';
-
-const PUBLIC_ADMIN_PATHS = new Set(['/admin/login', '/admin/forgot-password']);
+import { ADMIN_ACTIVE_SESSION_COOKIE, ADMIN_SESSION_COOKIE, isProtectedAdminPath } from '@/lib/auth/constants';
 
 export function proxy(request: NextRequest) {
-  const path = request.nextUrl.pathname;
-  if (path.startsWith('/admin/') && !PUBLIC_ADMIN_PATHS.has(path) && !request.cookies.get(ADMIN_SESSION_COOKIE)?.value) {
+  if (isProtectedAdminPath(request.nextUrl.pathname) &&
+      (!request.cookies.get(ADMIN_SESSION_COOKIE)?.value || !request.cookies.get(ADMIN_ACTIVE_SESSION_COOKIE)?.value)) {
     const url = request.nextUrl.clone();
     url.pathname = '/admin/login';
     url.search = '';

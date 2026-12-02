@@ -4,7 +4,7 @@ import { requireAdmin } from '@/lib/data/admin';
 
 export default async function AdminAccountPage() {
   const { admin } = await requireAdmin();
-  return <AdminShell displayName={admin.display_name || admin.login_name}>
+  return <AdminShell displayName={admin.display_name || admin.login_name} sessionId={admin.session_id}>
     <div className="mx-auto max-w-2xl">
       <p className="eyebrow">Account security</p>
       <h1 className="display-font mt-2 text-4xl">账号安全</h1>
