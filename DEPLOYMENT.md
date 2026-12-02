@@ -14,6 +14,8 @@
 4. 新版本解压到 `releases/<提交 SHA>-<运行 ID>-<尝试次数>/`，写入版本标记，再在服务器锁内原子切换 `current` 软链接。部署账号只能通过固定的 root 命令重启网站服务。单进程重启可能短暂中断请求。
 5. 本机 `/api/health` 必须返回数据库连通且版本 SHA 正确。失败时脚本切回旧软链接并重启旧版，GitHub Actions 保持失败状态。首次切换回滚到原始应用目录并撤销新加的 systemd drop-in。随后 Actions 从公网 HTTPS 检查应用报告的 SHA。公网检查失败会标记发布失败，由管理员根据日志区分入口故障和应用问题。
 
+仓库的 Vercel Git 集成保留 PR 预览。`vercel.json` 关闭 `main` 在 Vercel 上的自动部署，阿里云生产发布由 GitHub Actions 管理。
+
 整个自动发布过程**不执行 SQL 迁移**，不读取或改写 `/etc/zhongcheng-used-cars.env`，不触碰 PostgreSQL 数据文件、`/var/lib/zhongcheng/uploads`、Nginx、Cloudflare 或 HTTPS 配置。CI 构建包不包含 `.env`。
 
 ## 首次接管
