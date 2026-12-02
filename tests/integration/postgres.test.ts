@@ -1,11 +1,13 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { saveCarAction } from '@/lib/actions/cars';
+import { deleteCarAction, saveCarAction } from '@/lib/actions/cars';
 import { requireAdmin } from '@/lib/data/admin';
-import { getLatestArrivals } from '@/lib/data/cars';
+import { cleanExpiredCarImages, expireArchivedCars } from '@/lib/data/archived-cars';
+import { getLatestArrivals, getPublicCar, searchPublicCars } from '@/lib/data/cars';
 import { query, withTransaction } from '@/lib/db/pool';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
@@ -51,6 +53,122 @@ describe('PostgreSQL 集成测试连接保护', () => {
 });
 
 describe.skipIf(!databaseUrl)('PostgreSQL 16 集成', () => {
+  it('车辆下架后隐藏，保留三个月后删除，重新上架取消到期清理', async () => {
+    const safetyError = testDatabaseSafetyError(databaseUrl);
+    if (safetyError) throw new Error(`拒绝连接不安全的测试数据库：${safetyError}`);
+    const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+    const client = await pool.connect();
+    const schema = `zc_test_${randomUUID().replaceAll('-', '')}`;
+    const uploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'zc-archive-'));
+    vi.stubEnv('UPLOAD_DIR', uploadDir);
+    try {
+      await client.query(`create schema "${schema}"`);
+      await client.query(`set search_path to "${schema}", public`);
+      await client.query(await fs.readFile('database/migrations/001_initial.sql', 'utf8'));
+      const adminId = (await client.query<{ id: string }>(
+        `insert into admins(login_name,display_name,password_hash) values ('tester','测试管理员',$1) returning id`,
+        ['$2b$12$1VZr0gGsKbXw3dFqM8xCBew7IOAFy2MOzRkB1wiCOi3I6G9s8oT1q'],
+      )).rows[0].id;
+      vi.mocked(requireAdmin).mockResolvedValue({
+        admin: { id: adminId, login_name: 'tester', display_name: '测试管理员', session_id: randomUUID() },
+      });
+      vi.mocked(query).mockImplementation((sql, values) => client.query(sql, values));
+      vi.mocked(withTransaction).mockImplementation(async (work) => {
+        await client.query('begin');
+        try {
+          const result = await work(client);
+          await client.query('commit');
+          return result;
+        } catch (error) {
+          await client.query('rollback');
+          throw error;
+        }
+      });
+
+      const carId = (await client.query<{ id: string }>(
+        "insert into cars(title, status) values ('测试车', 'draft') returning id",
+      )).rows[0].id;
+      const legacyId = (await client.query<{ id: string }>(
+        "insert into cars(title, status, updated_at) values ('旧下架车', 'archived', now() - interval '1 year') returning id",
+      )).rows[0].id;
+      const imageId = randomUUID();
+      const storagePath = `${carId}/${imageId}.webp`;
+      const diskPath = path.join(uploadDir, carId, `${imageId}.webp`);
+      await fs.mkdir(path.dirname(diskPath));
+      await fs.writeFile(diskPath, 'test image fixture');
+      await client.query(
+        `insert into car_images(id,car_id,storage_path,sort_order,is_cover,mime_type,size_bytes)
+         values ($1,$2,$3,0,true,'image/webp',18)`,
+        [imageId, carId, storagePath],
+      );
+
+      const save = async (status: string) => {
+        const form = new FormData();
+        const fields = {
+          id: carId, title: '测试车', brand: '宝马', model: '530Li', registration_year: '2022',
+          registration_province: '浙江', registration_city: '杭州', mileage_km: '10000',
+          cash_price_yuan: '300000', condition_description: '车况良好', status,
+        };
+        for (const [name, value] of Object.entries(fields)) form.set(name, value);
+        expect(await saveCarAction({ ok: false, message: '' }, form)).toMatchObject({ ok: true });
+      };
+      const latestAudit = async () => (await client.query<{ id: number; deadline: Date; expected: Date }>(
+        `select id, (details->>'archiveExpiresAt')::timestamptz as deadline,
+           ((created_at at time zone 'Asia/Shanghai') + interval '3 months') at time zone 'Asia/Shanghai' as expected
+         from admin_audit_logs where entity_id = $1 and action = 'car.update' order by id desc limit 1`,
+        [carId],
+      )).rows[0];
+      const makeDue = async () => {
+        await client.query(
+          `update admin_audit_logs
+           set details = details || jsonb_build_object('archiveExpiresAt', now())
+           where id = $1`, [(await latestAudit()).id],
+        );
+      };
+
+      await save('published');
+      expect(await getPublicCar(carId)).toMatchObject({ id: carId });
+      await save('archived');
+      const firstArchive = await latestAudit();
+      expect(Math.abs(firstArchive.deadline.getTime() - firstArchive.expected.getTime())).toBeLessThan(1000);
+      expect(await getPublicCar(carId)).toBeNull();
+      expect((await searchPublicCars()).count).toBe(0);
+      expect(await expireArchivedCars()).toBe(0);
+      await expect(fs.access(diskPath)).resolves.toBeUndefined();
+      await save('archived');
+      expect((await latestAudit()).deadline).toEqual(firstArchive.deadline);
+
+      await makeDue();
+      await save('published');
+      expect(await expireArchivedCars()).toBe(0);
+      expect(await getPublicCar(carId)).toMatchObject({ id: carId });
+      await save('archived');
+      expect(await expireArchivedCars()).toBe(0);
+      await makeDue();
+      expect(await expireArchivedCars()).toBe(1);
+      expect(await expireArchivedCars()).toBe(0);
+      expect((await client.query('select id from cars')).rows).toEqual([{ id: legacyId }]);
+      expect((await client.query('select id from car_images where car_id = $1', [carId])).rowCount).toBe(0);
+      expect((await client.query('select storage_path from storage_cleanup_queue')).rows).toEqual([{ storage_path: storagePath }]);
+      await cleanExpiredCarImages();
+      await expect(fs.access(diskPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await client.query('select storage_path from storage_cleanup_queue')).rowCount).toBe(0);
+      expect((await client.query("select action from admin_audit_logs where entity_id = $1 and action = 'car.archive.expire'", [carId])).rowCount).toBe(1);
+
+      const deleteForm = new FormData();
+      deleteForm.set('carId', legacyId);
+      await expect(deleteCarAction(deleteForm)).rejects.toThrow('NEXT_REDIRECT');
+      expect((await client.query('select id from cars')).rowCount).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetAllMocks();
+      await client.query(`drop schema if exists "${schema}" cascade`);
+      client.release();
+      await pool.end();
+      await fs.rm(uploadDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('覆盖认证状态、车辆 CRUD、公开边界、图片删除和数据约束', async () => {
     const safetyError = testDatabaseSafetyError(databaseUrl);
     if (safetyError) throw new Error(`拒绝连接不安全的测试数据库：${safetyError}`);
